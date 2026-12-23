@@ -1,6 +1,6 @@
 # Operation Log Spring Boot Starter
 
-基于 Spring AOP 和 SpEL 的注解式操作日志 Starter。业务应用负责启动 Spring 容器和提供自己的配置。 [美团技术文章](https://tech.meituan.com/2021/09/16/operational-logbook.html)
+基于 Spring AOP 和 SpEL 的注解式操作日志 Starter。业务应用负责启动 Spring 容器和提供自己的配置。
 
 ## 接入业务项目
 
@@ -59,11 +59,11 @@ flowchart TD
 | 流程节点 | 对照说明 | 源码入口 |
 | --- | --- | --- |
 | 启用日志 | 业务项目通过 `@EnableLogRecord` 指定租户并导入选择器。 | [EnableLogRecord](src/main/java/com/soarfish/operationlog/logrecord/annotation/EnableLogRecord.java) |
-| 导入配置、注册自动代理 | 选择器返回配置类和注册器，注册器调用 `AopConfigUtils.registerAutoProxyCreatorIfNecessary()`。 | [LogRecordConfigureSelector.selectImports()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L16) · [AutoProxyRegistrar.registerBeanDefinitions()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L26) |
-| 选择默认实现 | `@ConditionalOnMissingBean` 分别控制函数调度、操作人和日志服务的注册。 | [functionService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L59) · [operatorGetService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L70) · [recordService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L76) |
-| 读取租户、收集函数 | 配置 Bean 从业务配置的 `@EnableLogRecord` 读取 `tenant`。函数工厂创建时按名称登记容器中的 `IParseFunction`。 | [LogRecordProxyAutoConfiguration.setImportMetadata()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L82) · [LogRecordProxyAutoConfiguration.parseFunctionFactory()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L65) |
-| 组装 Advisor 和拦截器 | Advisor 通过 Bean 名称关联 `logRecordInterceptor`。拦截器取得租户、模板解析器和三个服务的 `@Lazy` 引用。 | [LogRecordProxyAutoConfiguration.logRecordAdvisor()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L41) · [LogRecordProxyAutoConfiguration.logRecordInterceptor()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L49) |
-| 匹配业务方法 | 定位目标类上的具体方法，读取 `@LogRecordAnnotation`，按方法和目标类缓存 `LogRecordOps`。 | [LogRecordPointcut.matches()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordPointcut.java#L16) · [LogRecordOperationSource.computeLogRecordOperations()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordOperationSource.java#L19) |
+| 导入配置、注册自动代理 | 选择器返回配置类和注册器，注册器调用 `AopConfigUtils.registerAutoProxyCreatorIfNecessary()`。 | [LogRecordConfigureSelector.selectImports()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L22) · [AutoProxyRegistrar.registerBeanDefinitions()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L32) |
+| 选择默认实现 | `@ConditionalOnMissingBean` 分别控制函数调度、操作人和日志服务的注册。 | [functionService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L65) · [operatorGetService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L76) · [recordService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L82) |
+| 读取租户、收集函数 | 配置 Bean 从业务配置的 `@EnableLogRecord` 读取 `tenant`。函数工厂创建时按名称登记容器中的 `IParseFunction`。 | [LogRecordProxyAutoConfiguration.setImportMetadata()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L88) · [LogRecordProxyAutoConfiguration.parseFunctionFactory()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L71) |
+| 组装 Advisor 和拦截器 | Advisor 通过 Bean 名称关联 `logRecordInterceptor`。拦截器取得租户、模板解析器和三个服务的 `@Lazy` 引用。 | [LogRecordProxyAutoConfiguration.logRecordAdvisor()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L47) · [LogRecordProxyAutoConfiguration.logRecordInterceptor()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L55) |
+| 匹配业务方法 | 定位目标类上的具体方法，读取 `@LogRecordAnnotation`，按方法和目标类缓存 `LogRecordOps`。 | [LogRecordPointcut.matches()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordPointcut.java#L22) · [LogRecordOperationSource.computeLogRecordOperations()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordOperationSource.java#L25) |
 
 上图按常规单例路径绘制。注入点上的 `@Lazy` 让 Spring 在调用依赖时解析引用，依赖 Bean 的实例化时机由它自身的配置和依赖关系决定。 [Spring Bean 生命周期](https://docs.spring.io/spring-framework/reference/core/beans/factory-nature.html) · [Spring @Lazy](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/context/annotation/Lazy.html)
 
@@ -110,12 +110,20 @@ flowchart TD
 
 | 流程节点 | 对照说明 | 源码入口 |
 | --- | --- | --- |
-| 进入拦截器、调用业务 | 先取注解配置并压栈，再捕获前置值，随后调用 `invocation.proceed()`。 | [LogRecordInterceptor.invoke()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L45) · [LogRecordContext.putEmptySpan()](src/main/java/com/soarfish/operationlog/logrecord/context/LogRecordContext.java#L47) |
-| 捕获前置值 | 执行声明 `executeBefore()` 的函数，按函数名称和表达式保存结果。依赖 `#_ret` 或 `#_errorMsg` 的表达式在业务执行后求值。 | [LogRecordInterceptor.captureBeforeValues()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L69) · [LogRecordValueParser.processBeforeExecuteFunctionTemplate()](src/main/java/com/soarfish/operationlog/logrecord/parse/LogRecordValueParser.java#L45) |
-| 选择模板并构造求值上下文 | 按业务结果选择 `success` 或 `fail`。有模板时将方法参数、当前栈帧变量、返回值和异常消息交给 SpEL。 | [LogRecordInterceptor.recordExecute()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L84) · [LogRecordEvaluationContext 构造方法](src/main/java/com/soarfish/operationlog/logrecord/parse/LogRecordEvaluationContext.java#L11) |
-| 条件与文案渲染 | 先判断记录条件，再渲染文案。默认函数服务按模板中的函数名查找 `IParseFunction`。 | [LogRecordValueParser.conditionPassed()](src/main/java/com/soarfish/operationlog/logrecord/parse/LogRecordValueParser.java#L93) · [LogRecordValueParser.processTemplate()](src/main/java/com/soarfish/operationlog/logrecord/parse/LogRecordValueParser.java#L64) · [DefaultFunctionServiceImpl.apply()](src/main/java/com/soarfish/operationlog/logrecord/service/impl/DefaultFunctionServiceImpl.java#L16) |
-| 确定操作人 | 有 `operator` 时解析模板，省略时调用操作人服务。 | [LogRecordInterceptor.resolveOperator()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L121) · [DefaultOperatorGetServiceImpl.getUser()](src/main/java/com/soarfish/operationlog/logrecord/service/impl/DefaultOperatorGetServiceImpl.java#L9) |
-| 保存日志 | 解析字段、构建 `LogRecord` 并调用 `ILogRecordService.record()`。该阶段捕获的 `Exception` 通过 SLF4J 输出。 | [LogRecordInterceptor.recordExecute()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L84) · [DefaultLogRecordServiceImpl.record()](src/main/java/com/soarfish/operationlog/logrecord/service/impl/DefaultLogRecordServiceImpl.java#L13) |
-| 清理调用上下文 | `finally` 弹出当前变量栈帧。嵌套的代理调用退出后，外层仍可使用其栈帧中的变量。 | [LogRecordContext.clear()](src/main/java/com/soarfish/operationlog/logrecord/context/LogRecordContext.java#L56) |
+| 进入拦截器、调用业务 | 先取注解配置并压栈，再捕获前置值，随后调用 `invocation.proceed()`。 | [LogRecordInterceptor.invoke()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L51) · [LogRecordContext.putEmptySpan()](src/main/java/com/soarfish/operationlog/logrecord/context/LogRecordContext.java#L53) |
+| 捕获前置值 | 执行声明 `executeBefore()` 的函数，按函数名称和表达式保存结果。依赖 `#_ret` 或 `#_errorMsg` 的表达式在业务执行后求值。 | [LogRecordInterceptor.captureBeforeValues()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L75) · [LogRecordValueParser.processBeforeExecuteFunctionTemplate()](src/main/java/com/soarfish/operationlog/logrecord/parse/LogRecordValueParser.java#L51) |
+| 选择模板并构造求值上下文 | 按业务结果选择 `success` 或 `fail`。有模板时将方法参数、当前栈帧变量、返回值和异常消息交给 SpEL。 | [LogRecordInterceptor.recordExecute()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L90) · [LogRecordEvaluationContext 构造方法](src/main/java/com/soarfish/operationlog/logrecord/parse/LogRecordEvaluationContext.java#L17) |
+| 条件与文案渲染 | 先判断记录条件，再渲染文案。默认函数服务按模板中的函数名查找 `IParseFunction`。 | [LogRecordValueParser.conditionPassed()](src/main/java/com/soarfish/operationlog/logrecord/parse/LogRecordValueParser.java#L99) · [LogRecordValueParser.processTemplate()](src/main/java/com/soarfish/operationlog/logrecord/parse/LogRecordValueParser.java#L70) · [DefaultFunctionServiceImpl.apply()](src/main/java/com/soarfish/operationlog/logrecord/service/impl/DefaultFunctionServiceImpl.java#L22) |
+| 确定操作人 | 有 `operator` 时解析模板，省略时调用操作人服务。 | [LogRecordInterceptor.resolveOperator()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L127) · [DefaultOperatorGetServiceImpl.getUser()](src/main/java/com/soarfish/operationlog/logrecord/service/impl/DefaultOperatorGetServiceImpl.java#L15) |
+| 保存日志 | 解析字段、构建 `LogRecord` 并调用 `ILogRecordService.record()`。该阶段捕获的 `Exception` 通过 SLF4J 输出。 | [LogRecordInterceptor.recordExecute()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L90) · [DefaultLogRecordServiceImpl.record()](src/main/java/com/soarfish/operationlog/logrecord/service/impl/DefaultLogRecordServiceImpl.java#L19) |
+| 清理调用上下文 | `finally` 弹出当前变量栈帧。嵌套的代理调用退出后，外层仍可使用其栈帧中的变量。 | [LogRecordContext.clear()](src/main/java/com/soarfish/operationlog/logrecord/context/LogRecordContext.java#L62) |
 
 订单改址、条件过滤、业务失败和嵌套调用的用法见 [LogRecordIntegrationTests.java](src/test/java/com/soarfish/operationlog/LogRecordIntegrationTests.java)。
+
+## 许可证与致谢
+
+本项目采用 [Apache License 2.0](LICENSE)。源码和发布的 Starter JAR 均附带许可证与[上游声明](NOTICE)。
+
+- 操作日志的设计参考了站通在美团技术团队发表的文章。 [《如何优雅地记录操作日志？》](https://tech.meituan.com/2021/09/16/operational-logbook.html)
+- 部分日志 API 和实现改编自 `mouzt/mzt-biz-log`，对应源码保留适用的上游作者署名。 [mzt-biz-log 1.0.8](https://github.com/mouzt/mzt-biz-log/tree/1.0.8)
+- 仓库随附的 `mvnw` 与 `mvnw.cmd` 来自 Apache Maven Wrapper。 [Maven Wrapper 3.3.4](https://github.com/apache/maven-wrapper/tree/maven-wrapper-3.3.4)

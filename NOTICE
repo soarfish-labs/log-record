@@ -1,0 +1,28 @@
+Operation Log Spring Boot Starter
+
+mzt-biz-log
+
+Portions of the logging API and implementation are based on mouzt/mzt-biz-log,
+licensed under the Apache License, Version 2.0. The adapted source files retain
+the applicable upstream author credits for mzt and muzhantong.
+https://github.com/mouzt/mzt-biz-log/tree/1.0.8
+
+The logging design also draws on the article 《如何优雅地记录操作日志？》
+by 站通, published by the Meituan Technical Team.
+https://tech.meituan.com/2021/09/16/operational-logbook.html
+
+Maven Wrapper scripts in the source repository
+
+The mvnw and mvnw.cmd scripts come from Apache Maven Wrapper 3.3.4.
+The Windows script was modified to support regular Maven cache directories.
+https://github.com/apache/maven-wrapper/blob/maven-wrapper-3.3.4/NOTICE
+
+Apache Maven Wrapper
+Copyright 2013-2022 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+The original idea and initial implementation of the maven-wrapper module is derived
+from the Gradle Wrapper which was written originally by Hans Dockter and Adam Murdoch.
+Copyright 2007 the original author or authors.
