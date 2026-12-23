@@ -36,7 +36,7 @@ flowchart TD
     Start --> Refresh["AbstractApplicationContext.refresh()<br/>通过 ConfigurationClassPostProcessor 处理 Bean 定义"]
     Refresh --> Select["LogRecordConfigureSelector.selectImports()<br/>处理 @EnableLogRecord 的延后导入"]
     Select --> Config["导入 LogRecordProxyAutoConfiguration<br/>登记操作源、Advisor、拦截器和函数工厂"]
-    Select --> Registrar["AutoProxyRegistrar.registerBeanDefinitions()<br/>注册 Spring 自动代理创建器"]
+    Select --> Registrar["Spring AutoProxyRegistrar.registerBeanDefinitions()<br/>按 mode 和 proxyTargetClass 注册代理创建器"]
     Config --> Check{"对应接口的 Bean 定义已登记？<br/>分别检查 IFunctionService、IOperatorGetService、ILogRecordService"}
     Check -->|是| Custom["由容器提供业务实现"]
     Check -->|否| Default["注册相应的默认实现"]
@@ -58,8 +58,8 @@ flowchart TD
 
 | 流程节点 | 对照说明 | 源码入口 |
 | --- | --- | --- |
-| 启用日志 | 业务项目通过 `@EnableLogRecord` 指定租户并导入选择器。 | [EnableLogRecord](src/main/java/com/soarfish/operationlog/logrecord/annotation/EnableLogRecord.java) |
-| 导入配置、注册自动代理 | 选择器返回配置类和注册器，注册器调用 `AopConfigUtils.registerAutoProxyCreatorIfNecessary()`。 | [LogRecordConfigureSelector.selectImports()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L22) · [AutoProxyRegistrar.registerBeanDefinitions()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L32) |
+| 启用日志 | 业务项目通过 `@EnableLogRecord` 指定租户并导入选择器。`proxyTargetClass` 默认为 `false`，设为 `true` 时强制使用类代理。 | [EnableLogRecord](src/main/java/com/soarfish/operationlog/logrecord/annotation/EnableLogRecord.java) |
+| 导入配置、注册自动代理 | 选择器导入 Spring 的 `AutoProxyRegistrar` 和日志配置类。注册器读取 `mode` 和 `proxyTargetClass`，再调用 `AopConfigUtils.registerAutoProxyCreatorIfNecessary()`。 | [LogRecordConfigureSelector.selectImports()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L19) · [Spring AutoProxyRegistrar.registerBeanDefinitions()](https://github.com/spring-projects/spring-framework/blob/main/spring-context/src/main/java/org/springframework/context/annotation/AutoProxyRegistrar.java#L48) |
 | 选择默认实现 | `@ConditionalOnMissingBean` 分别控制函数调度、操作人和日志服务的注册。 | [functionService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L65) · [operatorGetService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L76) · [recordService()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L82) |
 | 读取租户、收集函数 | 配置 Bean 从业务配置的 `@EnableLogRecord` 读取 `tenant`。函数工厂创建时按名称登记容器中的 `IParseFunction`。 | [LogRecordProxyAutoConfiguration.setImportMetadata()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L88) · [LogRecordProxyAutoConfiguration.parseFunctionFactory()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L71) |
 | 组装 Advisor 和拦截器 | Advisor 通过 Bean 名称关联 `logRecordInterceptor`。拦截器取得租户、模板解析器和三个服务的 `@Lazy` 引用。 | [LogRecordProxyAutoConfiguration.logRecordAdvisor()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L47) · [LogRecordProxyAutoConfiguration.logRecordInterceptor()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L55) |
@@ -119,6 +119,109 @@ flowchart TD
 | 清理调用上下文 | `finally` 弹出当前变量栈帧。嵌套的代理调用退出后，外层仍可使用其栈帧中的变量。 | [LogRecordContext.clear()](src/main/java/com/soarfish/operationlog/logrecord/context/LogRecordContext.java#L62) |
 
 订单改址、条件过滤、业务失败和嵌套调用的用法见 [LogRecordIntegrationTests.java](src/test/java/com/soarfish/operationlog/LogRecordIntegrationTests.java)。
+
+## 单步调试 LogRecordDemoTest
+
+在 IDEA 里 Debug `demonstratesSuccessAndFailureLogs()`。测试第 30 行创建 Spring 容器，第 35 行提交一次有效改址，第 36 行再提交一次空地址。下文的 Spring 源码行号以本项目使用的 Spring Framework **7.1.1** 为准，示例值来自这次实际调试。 [测试入口](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L29)
+
+### 1. 创建 Bean 和生成代理
+
+| 顺序 | 断点或单步位置 | 现场观察 |
+| --- | --- | --- |
+| 1 | `AbstractApplicationContext.finishBeanFactoryInitialization()`，`AbstractApplicationContext.java:984` | 即将执行 `beanFactory.preInstantiateSingletons()`。`beanFactory` 已登记 `orderService`、`logRecordAdvisor`、`logRecordInterceptor` 和 `org.springframework.aop.config.internalAutoProxyCreator`。 |
+| 2 | [DemoConfiguration.orderService()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L58)，第 58 行 | Spring 调用 `@Bean` 工厂方法，执行 `return new OrderService()`。 |
+| 3 | [OrderService 隐式构造器](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L92)，第 92 行 | 在第 58 行 Step Into，调试器将构造器映射到第 92 行的类声明。此时 `this` 的类型是 `OrderService`，第 94 行初始化 `1001` 的地址。 |
+| 4 | [LogRecordPointcut.matches()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordPointcut.java#L23)，第 23 行 | `method` 是 `changeAddress(String, String)`，`targetClass` 是 `OrderService`。Spring 正在判断日志 Advisor 能否应用到这个 Bean。 |
+| 5 | `DefaultAopProxyFactory.createAopProxy()`，`DefaultAopProxyFactory.java:60` | `config` 是 `ProxyFactory`，显示 `0 interfaces`、`1 advisors`、`proxyTargetClass=true`。唯一的 Advisor 指向 `logRecordInterceptor`，此处分支返回 `ObjenesisCglibAopProxy`。 |
+| 6 | [demonstratesSuccessAndFailureLogs()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L33)，第 33 行 | 第 31 行 `context.getBean(OrderService.class)` 返回的 `orders` 类型是 `OrderService$$SpringCGLIB$$0`。此时 `logStore.records.size()` 为 `0`。 |
+
+切点会匹配多个 Bean 和方法。复现这次停点时，在 `LogRecordPointcut.java:23` 使用条件 `method.getName().equals("changeAddress") && targetClass.getName().endsWith("$OrderService")`。在 `DefaultAopProxyFactory.java:60` 使用条件 `config.getTargetClass() != null && config.getTargetClass().getName().endsWith("$OrderService")`。两个断点都可以设置为命中一次后移除。
+
+### 2. 第一次调用生成成功日志
+
+| 顺序 | 断点、单步或日志点 | 关键变量和调用 |
+| --- | --- | --- |
+| 1 | [demonstratesSuccessAndFailureLogs()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L35)，第 35 行 | 调用代理的 `changeAddress("1001", "银盏盏小区")`。生成的代理方法在栈里显示为 `OrderService$$SpringCGLIB$$0.changeAddress:-1`。 |
+| 2 | [oldAddress 自定义函数的 apply()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L76)，第 76 行日志点 | `orderNo = "1001"`。业务更新之前，前置函数通过 `orderService.addressOf(orderNo)` 查询旧地址。 |
+| 3 | [LogRecordInterceptor.invoke()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L63)，第 63 行 | `beforeValues` 已包含 `FunctionCall[oldAddress, #orderNo] → "金灿灿小区"`。`invocation` 是 `ReflectiveMethodInvocation`，其中 `proxy` 是 CGLIB 对象，`target` 是业务对象。此时拦截器链长度为 `1`，`currentInterceptorIndex = 0`。 |
+| 4 | `ReflectiveMethodInvocation.proceed()`，`ReflectiveMethodInvocation.java:146` → `:147` → `:179` | 从拦截器第 63 行 Step Into 到第 146 行。`0 == 1 - 1`，Step Over 到第 147 行，再 Step Into 进入 `invokeJoinpoint()`，停在第 179 行的反射调用。 |
+| 5 | [OrderService.changeAddress()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L105)，第 105 行日志点 | `orderNo = "1001"`，`newAddress = "银盏盏小区"`。执行 `addresses.put(orderNo, newAddress)`，第 106 行返回新地址，后置求值时它对应 `#_ret`。 |
+| 6 | [DemoLogStore.record()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L120)，第 120 行 | 调用栈上层是 `recordExecute():119` 和 `invoke():68`。`logRecord.tenant = "demo"`、`bizKey = "ORDER_1001"`、`operator = "demo-user"`，`action` 是 `配送地址从「金灿灿小区」修改为「银盏盏小区」`。Step Over 到第 121 行后，`records.size()` 从 `0` 变为 `1`。 |
+| 7 | [LogRecordContext.clear()](src/main/java/com/soarfish/operationlog/logrecord/context/LogRecordContext.java#L65)，第 65 行日志点 | 从 `LogRecordInterceptor.invoke():71` 的 `finally` 进入。实测弹栈前 `spans.size() = 1`。弹出后栈空，第 67 行移除 `ThreadLocal`。 |
+
+复现时可把第 76、105、65 行的日志点设为不暂停，分别记录 `orderNo`、`orderNo + " -> " + newAddress` 和 `spans.size()`。
+
+### 3. 第二次调用生成失败日志
+
+1. 测试第 36 行传入空地址。第 76 行的前置函数日志点再次命中，随后 `OrderService.changeAddress()` 在第 103 行抛出 `IllegalArgumentException("新地址不能为空")`。 [失败调用](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L36) · [异常位置](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L103)
+2. `LogRecordInterceptor.invoke()` 走第 65 行的 `recordExecute()`。调试帧里 `result = null`，`businessFailure` 持有原异常，`actionTemplate = "修改配送地址失败：{{#_errorMsg}}"`，`errorMessage = "新地址不能为空"`。 [拦截器失败分支](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordInterceptor.java#L65)
+3. 再次停在 `DemoLogStore.record()` 第 120 行，此时 `records.size() = 1`，待写入的 `action` 是 `修改配送地址失败：新地址不能为空`。保存后第 66 行重新抛出原异常，离开 `invoke()` 前先执行第 71 行的 `finally`。第二次弹栈前也只有一帧。测试断言收到原异常并校验两条日志，本次 Debug 退出码为 `0`。 [失败日志写入](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L120)
+
+### 调用树
+
+`文件.java:行号` 标的是该方法中的调用语句或调试停点。`★` 是实测断点或单步停点，`◇` 是实测日志点，`…` 表示省略的框架中间帧。
+
+```text
+LogRecordDemoTest.java:29 demonstratesSuccessAndFailureLogs()
+├─ LogRecordDemoTest.java:30 new AnnotationConfigApplicationContext(DemoConfiguration.class)
+│  └─ AnnotationConfigApplicationContext.java:81 构造器调用 refresh()
+│     └─ AbstractApplicationContext.java:611 refresh() → finishBeanFactoryInitialization()
+│        └─ ★ AbstractApplicationContext.java:984 finishBeanFactoryInitialization() → preInstantiateSingletons()
+│           └─ DefaultListableBeanFactory.java:1117 preInstantiateSingletons() → preInstantiateSingleton()
+│              └─ DefaultListableBeanFactory.java:1187 preInstantiateSingleton() → instantiateSingleton()
+│                 └─ DefaultListableBeanFactory.java:1221 instantiateSingleton() → getBean("orderService")
+│                    └─ … AbstractAutowireCapableBeanFactory.java:512 createBean() → doCreateBean()
+│                       ├─ AbstractAutowireCapableBeanFactory.java:552 doCreateBean() → createBeanInstance()
+│                       │  └─ … ConstructorResolver.java:634 instantiateUsingFactoryMethod() → instantiate()
+│                       │     └─ ★ LogRecordDemoTest.java:58 DemoConfiguration.orderService()
+│                       │        └─ ★ LogRecordDemoTest.java:92 OrderService.<init>()
+│                       └─ AbstractAutowireCapableBeanFactory.java:590 doCreateBean() → initializeBean()
+│                          └─ AbstractAutowireCapableBeanFactory.java:1820 initializeBean() → applyBeanPostProcessorsAfterInitialization()
+│                             └─ AbstractAutowireCapableBeanFactory.java:429 调用 postProcessAfterInitialization()
+│                                └─ AbstractAutoProxyCreator.java:278 postProcessAfterInitialization() → wrapIfNecessary()
+│                                   ├─ AbstractAutoProxyCreator.java:323 wrapIfNecessary() → 获取适用的 Advisor
+│                                   │  └─ … AbstractAdvisorAutoProxyCreator.java:87 findEligibleAdvisors() → findAdvisorsThatCanApply()
+│                                   │     └─ … AopUtils.java:260 canApply() → 匹配目标方法
+│                                   │        └─ ★ LogRecordPointcut.java:23 matches() → computeLogRecordOperations()
+│                                   │           └─ LogRecordOperationSource.java:27 computeLogRecordOperations() → computeIfAbsent()
+│                                   └─ AbstractAutoProxyCreator.java:326 wrapIfNecessary() → createProxy()
+│                                      └─ … AbstractAutoProxyCreator.java:482 buildProxy() → ProxyFactory.getProxy()
+│                                         └─ ProxyFactory.java:99 getProxy() → createAopProxy() 并获取代理
+│                                            └─ … ★ DefaultAopProxyFactory.java:60 createAopProxy() → ObjenesisCglibAopProxy
+├─ LogRecordDemoTest.java:31 context.getBean(OrderService.class)
+├─ ★ LogRecordDemoTest.java:33 检查 orders 是 CGLIB 代理
+├─ LogRecordDemoTest.java:35 第一次 orders.changeAddress(...)
+│  └─ OrderService$$SpringCGLIB$$0.changeAddress()（生成方法，IDEA 显示第 -1 行）
+│     └─ CglibAopProxy.java:727 DynamicAdvisedInterceptor.intercept() → proceed()
+│        └─ ReflectiveMethodInvocation.java:168 第一次 proceed() → 进入日志拦截器
+│           └─ LogRecordInterceptor.java:51 invoke()
+│              ├─ LogRecordInterceptor.java:58 invoke() → putEmptySpan()
+│              ├─ LogRecordInterceptor.java:60 invoke() → captureBeforeValues()
+│              │  └─ LogRecordInterceptor.java:83 captureBeforeValues() → processBeforeExecuteFunctionTemplate()
+│              │     └─ LogRecordValueParser.java:59 processBeforeExecuteFunctionTemplate() → evaluate()
+│              │        └─ LogRecordValueParser.java:116 evaluate() → DefaultFunctionServiceImpl.apply()
+│              │           └─ DefaultFunctionServiceImpl.java:24 apply() → 自定义函数
+│              │              └─ ◇ LogRecordDemoTest.java:76 oldAddress.apply() → addressOf("1001")
+│              ├─ ★ LogRecordInterceptor.java:63 invoke() → 第二次 proceed()
+│              │  └─ ★ ReflectiveMethodInvocation.java:146 检查链下标，第 147 行调用 invokeJoinpoint()
+│              │     └─ ★ ReflectiveMethodInvocation.java:179 invokeJoinpoint() → 反射调用目标
+│              │        └─ ◇ LogRecordDemoTest.java:105 OrderService.changeAddress() 写地址，第 106 行返回
+│              ├─ LogRecordInterceptor.java:68 invoke() → 成功的 recordExecute()
+│              │  └─ LogRecordInterceptor.java:119 recordExecute() → ILogRecordService.record()
+│              │     └─ ★ LogRecordDemoTest.java:120 DemoLogStore.record() 写入成功日志
+│              └─ LogRecordInterceptor.java:71 invoke() 的 finally → ◇ LogRecordContext.java:65 clear() 弹栈
+└─ LogRecordDemoTest.java:36 第二次 orders.changeAddress(...)
+   └─ … 经过同一代理进入 LogRecordInterceptor.java:51 invoke()
+      ├─ LogRecordInterceptor.java:60 invoke() → captureBeforeValues()
+      │  └─ … ◇ LogRecordDemoTest.java:76 oldAddress.apply() 再次查询当前地址
+      ├─ LogRecordInterceptor.java:63 invoke() → proceed()
+      │  └─ … LogRecordDemoTest.java:103 OrderService.changeAddress() 抛出异常
+      ├─ LogRecordInterceptor.java:65 invoke() → 失败的 recordExecute()
+      │  └─ LogRecordInterceptor.java:119 recordExecute() → ILogRecordService.record()
+      │     └─ ★ LogRecordDemoTest.java:120 DemoLogStore.record() 写入失败日志
+      └─ LogRecordInterceptor.java:66 重抛原异常，离开方法前执行第 65 行的 finally
+         └─ ◇ LogRecordContext.java:65 clear() 弹栈
+```
 
 ## 许可证与致谢
 

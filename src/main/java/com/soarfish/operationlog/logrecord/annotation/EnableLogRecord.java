@@ -24,5 +24,7 @@ public @interface EnableLogRecord {
 
     String tenant();
 
+    boolean proxyTargetClass() default false;
+
     AdviceMode mode() default AdviceMode.PROXY;
 }
