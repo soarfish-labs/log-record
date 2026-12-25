@@ -122,20 +122,33 @@ flowchart TD
 
 ## 单步调试 LogRecordDemoTest
 
-在 IDEA 里 Debug `demonstratesSuccessAndFailureLogs()`。测试第 30 行创建 Spring 容器，第 35 行提交一次有效改址，第 36 行再提交一次空地址。下文的 Spring 源码行号以本项目使用的 Spring Framework **7.1.1** 为准，示例值来自这次实际调试。 [测试入口](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L29)
+在 IDEA 里 Debug `demonstratesSuccessAndFailureLogs()`。测试第 30 行创建 Spring 容器，第 35 行提交一次有效改址，第 36 行再提交一次空地址。下文的 Spring 源码行号以本项目使用的 Spring Framework **7.1.1** 为准。 [测试入口](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L29)
 
-### 1. 创建 Bean 和生成代理
+### 1. 从解析 `@EnableLogRecord` 到创建 `orderService` 代理
 
-| 顺序 | 断点或单步位置 | 现场观察 |
+从测试第 30 行启动 Debug，按表中的首次命中顺序跟进。表里的条件可填到 IDEA 的行断点中，切点和代理工厂断点可设置为命中一次后移除。
+
+| 顺序 | 断点或单步位置 | 条件和关键变量 |
 | --- | --- | --- |
-| 1 | `AbstractApplicationContext.finishBeanFactoryInitialization()`，`AbstractApplicationContext.java:984` | 即将执行 `beanFactory.preInstantiateSingletons()`。`beanFactory` 已登记 `orderService`、`logRecordAdvisor`、`logRecordInterceptor` 和 `org.springframework.aop.config.internalAutoProxyCreator`。 |
-| 2 | [DemoConfiguration.orderService()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L58)，第 58 行 | Spring 调用 `@Bean` 工厂方法，执行 `return new OrderService()`。 |
-| 3 | [OrderService 隐式构造器](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L92)，第 92 行 | 在第 58 行 Step Into，调试器将构造器映射到第 92 行的类声明。此时 `this` 的类型是 `OrderService`，第 94 行初始化 `1001` 的地址。 |
-| 4 | [LogRecordPointcut.matches()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordPointcut.java#L23)，第 23 行 | `method` 是 `changeAddress(String, String)`，`targetClass` 是 `OrderService`。Spring 正在判断日志 Advisor 能否应用到这个 Bean。 |
-| 5 | `DefaultAopProxyFactory.createAopProxy()`，`DefaultAopProxyFactory.java:60` | `config` 是 `ProxyFactory`，显示 `0 interfaces`、`1 advisors`、`proxyTargetClass=true`。唯一的 Advisor 指向 `logRecordInterceptor`，此处分支返回 `ObjenesisCglibAopProxy`。 |
-| 6 | [demonstratesSuccessAndFailureLogs()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L33)，第 33 行 | 第 31 行 `context.getBean(OrderService.class)` 返回的 `orders` 类型是 `OrderService$$SpringCGLIB$$0`。此时 `logStore.records.size()` 为 `0`。 |
+| 1 | `ConfigurationClassParser.collectImports()`，`ConfigurationClassParser.java:566` | 条件 `sourceClass.getMetadata().getClassName().endsWith(".EnableLogRecord")`。此时 `sourceClass` 对应启用注解，Step Over 后 `imports` 包含 `LogRecordConfigureSelector`。 |
+| 2 | `ConfigurationClassParser.processImports()`，`ConfigurationClassParser.java:594` | 条件 `deferredImportSelector.getClass().getName().endsWith(".LogRecordConfigureSelector")`。`configClass` 对应 `DemoConfiguration`，Spring 将选择器交给延后队列。 |
+| 3 | `DefaultDeferredImportSelectorGroup.process()`，`ConfigurationClassParser.java:947` | 条件 `selector.getClass().getName().endsWith(".LogRecordConfigureSelector")`。`metadata.getClassName()` 是 `com.soarfish.operationlog.LogRecordDemoTest$DemoConfiguration`。Step Into 进入 `AdviceModeImportSelector`，在第 67–68 行读取 `mode` 并调用项目选择器。 |
+| 4 | [LogRecordConfigureSelector.selectImports()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L23)，第 23 行 | `adviceMode = PROXY`。返回 Spring 的 `AutoProxyRegistrar` 和 `LogRecordProxyAutoConfiguration` 两个类名。 |
+| 5 | `AutoProxyRegistrar.registerBeanDefinitions()`，`AutoProxyRegistrar.java:62` | `importingClassMetadata` 对应 `DemoConfiguration`，`mode = PROXY`，`proxyTargetClass = false`。`registry` 是 `DefaultListableBeanFactory`，已经有 `orderService` 和 `demoLogStore` 的定义。执行这一行登记 `internalAutoProxyCreator`。 |
+| 6 | `PostProcessorRegistrationDelegate.registerBeanPostProcessors()`，`PostProcessorRegistrationDelegate.java:254` | 条件 `"org.springframework.aop.config.internalAutoProxyCreator".equals(ppName)`。Step Over 后 `pp` 是 `InfrastructureAdvisorAutoProxyCreator` 实例。第 261 行将它和这一批有序后处理器一起注册到 BeanFactory。 |
+| 7 | `AbstractApplicationContext.finishBeanFactoryInitialization()`，`AbstractApplicationContext.java:984` | 即将调用 `preInstantiateSingletons()`。跟到 `DefaultListableBeanFactory.java:1105` 执行这一行后，本 Demo 的 `beanNames[6]` 是 `orderService`，`beanNames[11]` 是 `LogRecordProxyAutoConfiguration` 的全限定类名。 |
+| 8 | [DemoConfiguration.orderService()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L58)，第 58 行 | 执行 `new OrderService()`。Step Into 到第 92 行的隐式构造器，此时 `this` 是目标对象，第 94 行初始化订单 `1001` 的地址。 |
+| 9 | [LogRecordPointcut.matches()](src/main/java/com/soarfish/operationlog/logrecord/aop/LogRecordPointcut.java#L23)，第 23 行 | 条件 `method.getName().equals("changeAddress") && targetClass.getName().endsWith("$OrderService")`。Spring 正在判断日志 Advisor 能否应用于 `changeAddress(String, String)`。 |
+| 10 | `DefaultAopProxyFactory.createAopProxy()`，`DefaultAopProxyFactory.java:60` | 条件 `config.getTargetClass() != null && config.getTargetClass().getName().endsWith("$OrderService")`。`config` 是 `ProxyFactory`，有 0 个代理接口、1 个 Advisor，`proxyTargetClass = true`，返回 `ObjenesisCglibAopProxy`。这里是针对当前目标类的代理选择。 |
+| 11 | `AbstractBeanFactoryPointcutAdvisor.getAdvice()`，`AbstractBeanFactoryPointcutAdvisor.java:90` | 条件 `"logRecordInterceptor".equals(this.adviceBeanName)`。`this.advice` 还为空。上一层 `AdvisedSupport.java:705` 为获取 Advice 类型触发这次查找，此处按名称调用 `getBean()`。 |
+| 12 | `ConstructorResolver.instantiateUsingFactoryMethod()`，`ConstructorResolver.java:402` | 条件 `"logRecordInterceptor".equals(beanName)`。`factoryBeanName` 是 `LogRecordProxyAutoConfiguration` 的全限定类名，Spring 先获取调用实例 `@Bean` 方法所需的配置对象。 |
+| 13 | [LogRecordProxyAutoConfiguration.setImportMetadata()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L92)，第 92 行 | `importMetadata` 仍对应 `DemoConfiguration`，`attributes.getString("tenant")` 为 `"demo"`。Step Over 后 `this.tenant` 已填好。 |
+| 14 | [LogRecordProxyAutoConfiguration.logRecordInterceptor()](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordProxyAutoConfiguration.java#L61)，第 61 行 | 配置 Bean 已初始化完成。`tenant = "demo"`，`valueParser` 已就绪，Spring 调用工厂方法创建 `LogRecordInterceptor`。 |
+| 15 | `ObjenesisCglibAopProxy.createProxyClassAndInstance()`，`ObjenesisCglibAopProxy.java:81` | 条件 `proxyInstance.getClass().getSuperclass().getName().endsWith("$OrderService")`。Advice 已取到，代理的回调已设置，即将返回 `OrderService$$SpringCGLIB$$0` 实例。 |
+| 16 | `DefaultSingletonBeanRegistry.getSingleton()`，`DefaultSingletonBeanRegistry.java:393` | 条件 `"orderService".equals(beanName)`。`singletonObject` 是刚返回的 CGLIB 代理，执行 `addSingleton()` 将其登记为 `orderService` 单例。 |
+| 17 | [demonstratesSuccessAndFailureLogs()](src/test/java/com/soarfish/operationlog/LogRecordDemoTest.java#L33)，第 33 行 | `refresh()` 已返回。测试第 31 行拿到的 `orders` 就是这个 CGLIB 代理，`logStore.records.size() = 0`。 |
 
-切点会匹配多个 Bean 和方法。复现这次停点时，在 `LogRecordPointcut.java:23` 使用条件 `method.getName().equals("changeAddress") && targetClass.getName().endsWith("$OrderService")`。在 `DefaultAopProxyFactory.java:60` 使用条件 `config.getTargetClass() != null && config.getTargetClass().getName().endsWith("$OrderService")`。两个断点都可以设置为命中一次后移除。
+跟首次创建时，在代理工厂中直接看 Advisor 的 `adviceBeanName` 字段。在调试器求值 `getAdvice()` 也会触发拦截器创建，会改变第 11–14 步的命中时点。第 12–14 步都在第 8 步开启的外层 `getBean("orderService")` 调用里面。
 
 ### 2. 第一次调用生成成功日志
 
@@ -159,35 +172,78 @@ flowchart TD
 
 ### 调用树
 
-`文件.java:行号` 标的是该方法中的调用语句或调试停点。`★` 是实测断点或单步停点，`◇` 是实测日志点，`…` 表示省略的框架中间帧。
+`文件.java:行号` 标的是该方法中的调用语句或调试停点。`★` 对应上面的断点或单步位置，`◇` 是日志点，`…` 表示省略的框架中间帧。
 
 ```text
 LogRecordDemoTest.java:29 demonstratesSuccessAndFailureLogs()
 ├─ LogRecordDemoTest.java:30 new AnnotationConfigApplicationContext(DemoConfiguration.class)
 │  └─ AnnotationConfigApplicationContext.java:81 构造器调用 refresh()
-│     └─ AbstractApplicationContext.java:611 refresh() → finishBeanFactoryInitialization()
-│        └─ ★ AbstractApplicationContext.java:984 finishBeanFactoryInitialization() → preInstantiateSingletons()
-│           └─ DefaultListableBeanFactory.java:1117 preInstantiateSingletons() → preInstantiateSingleton()
-│              └─ DefaultListableBeanFactory.java:1187 preInstantiateSingleton() → instantiateSingleton()
-│                 └─ DefaultListableBeanFactory.java:1221 instantiateSingleton() → getBean("orderService")
-│                    └─ … AbstractAutowireCapableBeanFactory.java:512 createBean() → doCreateBean()
-│                       ├─ AbstractAutowireCapableBeanFactory.java:552 doCreateBean() → createBeanInstance()
-│                       │  └─ … ConstructorResolver.java:634 instantiateUsingFactoryMethod() → instantiate()
-│                       │     └─ ★ LogRecordDemoTest.java:58 DemoConfiguration.orderService()
-│                       │        └─ ★ LogRecordDemoTest.java:92 OrderService.<init>()
-│                       └─ AbstractAutowireCapableBeanFactory.java:590 doCreateBean() → initializeBean()
-│                          └─ AbstractAutowireCapableBeanFactory.java:1820 initializeBean() → applyBeanPostProcessorsAfterInitialization()
-│                             └─ AbstractAutowireCapableBeanFactory.java:429 调用 postProcessAfterInitialization()
-│                                └─ AbstractAutoProxyCreator.java:278 postProcessAfterInitialization() → wrapIfNecessary()
-│                                   ├─ AbstractAutoProxyCreator.java:323 wrapIfNecessary() → 获取适用的 Advisor
-│                                   │  └─ … AbstractAdvisorAutoProxyCreator.java:87 findEligibleAdvisors() → findAdvisorsThatCanApply()
-│                                   │     └─ … AopUtils.java:260 canApply() → 匹配目标方法
-│                                   │        └─ ★ LogRecordPointcut.java:23 matches() → computeLogRecordOperations()
-│                                   │           └─ LogRecordOperationSource.java:27 computeLogRecordOperations() → computeIfAbsent()
-│                                   └─ AbstractAutoProxyCreator.java:326 wrapIfNecessary() → createProxy()
-│                                      └─ … AbstractAutoProxyCreator.java:482 buildProxy() → ProxyFactory.getProxy()
-│                                         └─ ProxyFactory.java:99 getProxy() → createAopProxy() 并获取代理
-│                                            └─ … ★ DefaultAopProxyFactory.java:60 createAopProxy() → ObjenesisCglibAopProxy
+│     ├─ AbstractApplicationContext.java:593 invokeBeanFactoryPostProcessors()
+│     │  ├─ … ConfigurationClassPostProcessor.processConfigBeanDefinitions()
+│     │  │  ├─ :441 调用 ConfigurationClassParser.parse()
+│     │  │  │  ├─ 解析 DemoConfiguration
+│     │  │  │  │  ├─ ★ ConfigurationClassParser.java:566 collectImports() 读取 @Import
+│     │  │  │  │  └─ ★ :594 processImports() 将 LogRecordConfigureSelector 加入延后队列
+│     │  │  │  └─ ConfigurationClassParser.java:189 deferredImportSelectorHandler.process()
+│     │  │  │     ├─ ★ :947 默认分组调用 selector.selectImports(metadata)
+│     │  │  │     │  └─ AdviceModeImportSelector.java:67–68 读取 mode 并调用项目 Selector
+│     │  │  │     │     └─ ★ LogRecordConfigureSelector.java:23 返回两个类
+│     │  │  │     │        AutoProxyRegistrar、LogRecordProxyAutoConfiguration
+│     │  │  │     ├─ :618 保存 Registrar 实例和导入方元数据
+│     │  │  │     └─ :623–625 记录导入关系并解析日志配置类
+│     │  │  ├─ :453 parse() 返回，调用 reader.loadBeanDefinitions()
+│     │  │  │  └─ ConfigurationClassBeanDefinitionReader
+│     │  │  │     ├─ :137 loadBeanDefinitionsForBeanMethod() 登记业务 @Bean 定义
+│     │  │  │     ├─ :416 调用 Registrar 的 registerBeanDefinitions()
+│     │  │  │     │  └─ ★ AutoProxyRegistrar.java:62 registerAutoProxyCreatorIfNecessary()
+│     │  │  │     │     └─ AopConfigUtils.java:129 登记 internalAutoProxyCreator 的定义
+│     │  │  │     └─ :134、:137 登记日志配置类及其 @Bean 定义
+│     │  │  │        ├─ 登记 logRecordAdvisor、logRecordInterceptor
+│     │  │  │        └─ 已有 demoLogStore 定义，跳过默认 recordService
+│     │  │  └─ :484 保存 ImportRegistry
+│     │  └─ ConfigurationClassPostProcessor.java:327 postProcessBeanFactory()
+│     │     添加 ImportAwareBeanPostProcessor
+│     ├─ AbstractApplicationContext.java:595 registerBeanPostProcessors()
+│     │  └─ ★ PostProcessorRegistrationDelegate.java:254 获取自动代理创建器实例
+│     │     第 261 行注册这批有序 BeanPostProcessor
+│     └─ AbstractApplicationContext.java:611 finishBeanFactoryInitialization()
+│        └─ ★ AbstractApplicationContext.java:984 调用 preInstantiateSingletons()
+│           └─ DefaultListableBeanFactory.java:1117、:1187、:1221
+│              遍历 BeanDefinition 名称列表，调用 getBean("orderService")
+│              └─ … DefaultSingletonBeanRegistry.getSingleton()
+│                 ├─ :360 调用 singletonFactory.getObject()
+│                 │  └─ … AbstractAutowireCapableBeanFactory.doCreateBean()
+│                 │     ├─ :552 createBeanInstance()
+│                 │     │  └─ ConstructorResolver.java:478 调用无参 @Bean 方法
+│                 │     │     └─ ★ LogRecordDemoTest.java:58 orderService() 创建目标对象
+│                 │     │        └─ ★ LogRecordDemoTest.java:92 OrderService.<init>()
+│                 │     ├─ :589 populateBean()
+│                 │     └─ :590 initializeBean()
+│                 │        └─ :1820 applyBeanPostProcessorsAfterInitialization()
+│                 │           └─ AbstractAutoProxyCreator.java:278 wrapIfNecessary()
+│                 │              ├─ :323 获取适用的 Advisor
+│                 │              │  └─ … ★ LogRecordPointcut.java:23 matches()
+│                 │              │     └─ LogRecordOperationSource.java:27 computeIfAbsent()
+│                 │              └─ :326 createProxy()
+│                 │                 ├─ … ★ DefaultAopProxyFactory.java:60 选择 CGLIB
+│                 │                 └─ CglibAopProxy.buildProxy()
+│                 │                    ├─ :206 复制代理配置
+│                 │                    │  └─ AdvisedSupport.java:592、:705 读取 Advice 类型
+│                 │                    │     └─ ★ AbstractBeanFactoryPointcutAdvisor.java:90
+│                 │                    │        getBean("logRecordInterceptor")
+│                 │                    │        ├─ ★ ConstructorResolver.java:402
+│                 │                    │        │  先获取 LogRecordProxyAutoConfiguration
+│                 │                    │        │  └─ ConfigurationClassPostProcessor.java:602
+│                 │                    │        │     调用 setImportMetadata()
+│                 │                    │        │     └─ ★ LogRecordProxyAutoConfiguration.java:92
+│                 │                    │        │        填入 tenant = "demo"
+│                 │                    │        └─ ConstructorResolver.java:634 调用 @Bean 方法
+│                 │                    │           └─ ★ LogRecordProxyAutoConfiguration.java:61
+│                 │                    │              创建 LogRecordInterceptor，返回给 Advisor
+│                 │                    └─ :213 创建代理实例
+│                 │                       └─ ★ ObjenesisCglibAopProxy.java:81 返回代理
+│                 └─ ★ DefaultSingletonBeanRegistry.java:393 addSingleton()
+│                    将 CGLIB 代理登记为 orderService 单例
 ├─ LogRecordDemoTest.java:31 context.getBean(OrderService.class)
 ├─ ★ LogRecordDemoTest.java:33 检查 orders 是 CGLIB 代理
 ├─ LogRecordDemoTest.java:35 第一次 orders.changeAddress(...)
