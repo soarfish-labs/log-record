@@ -279,6 +279,217 @@ LogRecordDemoTest.java:29 demonstratesSuccessAndFailureLogs()
          └─ ◇ LogRecordContext.java:65 clear() 弹栈
 ```
 
+## 单步调试 Spring Boot 自动配置
+
+在 IDEA 里 Debug `SpringBootAutoConfigurationDemoTest.startsWithBootAutoConfiguration()`。测试通过 `SpringApplication.run()` 启动非 Web 容器。`@SpringBootApplication` 包含 `@EnableAutoConfiguration`，由它导入 Boot 的 `AutoConfigurationImportSelector`。 [测试入口](src/test/java/com/soarfish/operationlog/bootdemo/SpringBootAutoConfigurationDemoTest.java#L15) · [启动配置](src/test/java/com/soarfish/operationlog/bootdemo/SpringBootAutoConfigurationDemoTest.java#L23)
+
+下列行号对应 **Spring Boot 4.2.1** 和 **Spring Framework 7.1.1**。`DeferredImportSelectorGroupingHandler.register()` 把 Selector 挂到组里，后面的 `registerBeanDefinition()` 才把基础包、自动配置类和它的 `@Bean` 定义写入 BeanFactory。
+
+### Spring Boot 自动配置调用树
+
+```text
+SpringBootAutoConfigurationDemoTest.java:16  SpringApplication.run(DemoApplication.class)
+└─ SpringApplication.java:310  refreshContext(context)
+   └─ … AbstractApplicationContext.java:593  invokeBeanFactoryPostProcessors()
+      └─ ConfigurationClassPostProcessor.processConfigBeanDefinitions()
+         ├─ :441  parser.parse()
+         │  ├─ 解析 DemoApplication 的 @SpringBootApplication
+         │  │  └─ SpringBootApplication.java:44  发现 @EnableAutoConfiguration
+         │  │     ├─ EnableAutoConfiguration.java:65  @AutoConfigurationPackage
+         │  │     │  └─ AutoConfigurationPackage.java:30  导入 AutoConfigurationPackages.Registrar
+         │  │     │     └─ ConfigurationClassParser.java:618  保存 Registrar 和导入方元数据
+         │  │     └─ EnableAutoConfiguration.java:66  导入 AutoConfigurationImportSelector
+         │  │        └─ ConfigurationClassParser.java:594  将 Selector 放入延后队列
+         │  │
+         │  └─ ConfigurationClassParser.java:189  处理延后队列
+         │     ├─ :820–821  排序，逐个调用 DeferredImportSelectorGroupingHandler.register()
+         │     │  ├─ :839  调用 selector.getImportGroup()
+         │     │  │  └─ AutoConfigurationImportSelector.java:148
+         │     │  │     返回 AutoConfigurationGroup.class
+         │     │  └─ :840–843  以这个 Class 为 key 获取或创建分组，加入 deferredImport
+         │     │
+         │     └─ :822  调用 processGroupImports()
+         │        ├─ :851  调用 grouping.getImports()
+         │        │  ├─ :922  对组内的 Selector 调用 group.process()
+         │        │  │  └─ AutoConfigurationImportSelector.java:470
+         │        │  │     调用 getAutoConfigurationEntry(annotationMetadata)
+         │        │  │     ├─ :136 → :191  获取候选类名，调用 ImportCandidates.load()
+         │        │  │     │  ├─ ImportCandidates.java:73  拼出 .imports 清单路径
+         │        │  │     │  ├─ :92  从类路径查找这个资源
+         │        │  │     │  └─ :78  读取清单的类名
+         │        │  │     ├─ :137–141  去重、处理排除项、过滤候选类
+         │        │  │     └─ :471  将候选和排除项存入 autoConfigurationEntries
+         │        │  └─ :925  调用 group.selectImports()
+         │        │     └─ AutoConfigurationImportSelector.java:479–491
+         │        │        Boot 组汇总候选、统一排除并排序，返回 Import Entry
+         │        └─ :855  对 Entry 调用 processImports()
+         │           └─ :623–625  记录导入关系，解析选中的自动配置类
+         │
+         └─ :453  parser.parse() 返回，调用 reader.loadBeanDefinitions()
+            └─ ConfigurationClassBeanDefinitionReader
+               ├─ 处理 DemoApplication 上保存的 Registrar
+               │  └─ :141、:416  调用 registerBeanDefinitions()
+               │     └─ AutoConfigurationPackages.java:121–122
+               │        第 92 行登记基础包信息，包名为 com.soarfish.operationlog.bootdemo
+               └─ 处理选中的自动配置类，以 PropertyPlaceholderAutoConfiguration 为例
+                  ├─ :134 → :167  注册配置类本身的 BeanDefinition
+                  └─ :137  调用 loadBeanDefinitionsForBeanMethod()
+                     ├─ :185  检查 @Bean 方法的注册条件
+                     └─ :303  注册 propertySourcesPlaceholderConfigurer 的 BeanDefinition
+```
+
+`ConfigurationClassParser.java:925` 调用的是 Boot 内部 **`AutoConfigurationGroup.selectImports()`**，第一条可执行语句在 `AutoConfigurationImportSelector.java:479`。在第 922 行调用 `group.process()` 时，Boot 的组已经通过第 470 行收集了候选配置。
+
+### 按命中顺序跟断点
+
+下表按同一 Boot Demo 的首次命中顺序排列。框架方法会处理多个导入项，给断点加上表中条件更容易跟到这条链。
+
+| 顺序 | 断点或单步位置 | 条件和关键变量 |
+| --- | --- | --- |
+| 1 | `SpringApplication.run()`，`SpringApplication.java:310` | `context` 已准备好，下一步调用 `refreshContext(context)`。 |
+| 2 | `ConfigurationClassParser.collectImports()`，`ConfigurationClassParser.java:566` | 条件 `sourceClass.getMetadata().getClassName().equals("org.springframework.boot.autoconfigure.EnableAutoConfiguration")`。执行这一行把 `AutoConfigurationImportSelector` 收入 `imports`。 |
+| 3 | `ConfigurationClassParser.processImports()`，`ConfigurationClassParser.java:618` | 条件 `registrar.getClass().getName().endsWith("AutoConfigurationPackages$Registrar")`。`registrar` 是 Boot 的基础包注册器，Spring 将它和导入方元数据保存到 `configClass`。 |
+| 4 | `ConfigurationClassParser.processImports()`，`ConfigurationClassParser.java:594` | 条件 `deferredImportSelector.getClass().getSimpleName().equals("AutoConfigurationImportSelector")`。`configClass` 对应 `DemoApplication`，该 Selector 进入延后队列。 |
+| 5 | `DeferredImportSelectorGroupingHandler.register()`，`ConfigurationClassParser.java:840` | 条件 `group != null && group.getName().endsWith("$AutoConfigurationGroup")`。`group` 是 `AutoConfigurationGroup.class`，第 841 行用它作 `groupings` 的 key，第 843 行加入当前 `deferredImport`。 |
+| 6 | `DeferredImportSelectorGrouping.getImports()`，`ConfigurationClassParser.java:922` | 条件 `this.group.getClass().getName().endsWith("$AutoConfigurationGroup")`。`this.group` 是 Boot 分组实例，Spring 将当前 Selector 和导入方元数据传给它的 `process()`。 |
+| 7 | `AutoConfigurationGroup.process()`，`AutoConfigurationImportSelector.java:470` | `annotationMetadata.getClassName()` 是 `com.soarfish.operationlog.bootdemo.SpringBootAutoConfigurationDemoTest$DemoApplication`。从这里进入 `getAutoConfigurationEntry()`，第 136 行开始获取候选配置类。 |
+| 8 | `AutoConfigurationImportSelector.getCandidateConfigurations()`，`AutoConfigurationImportSelector.java:191` | `autoConfigurationAnnotation = AutoConfiguration.class`。Step Into 进入 `ImportCandidates.load()`。 |
+| 9 | `ImportCandidates.load()`，`ImportCandidates.java:74` | 条件 `location.equals("META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports")`。第 73 行已经拼好清单路径，第 92 行用类加载器查找同名资源。 |
+| 10 | `AutoConfigurationImportSelector.getAutoConfigurationEntry()`，`AutoConfigurationImportSelector.java:141` | 本次启动进入过滤前 `configurations.size() = 12`，其中包含 `PropertyPlaceholderAutoConfiguration`。返回的 `AutoConfigurationEntry` 随后存入组。 |
+| 11 | `DeferredImportSelectorGrouping.getImports()`，`ConfigurationClassParser.java:925` | 条件 `this.group.getClass().getName().endsWith("$AutoConfigurationGroup")`。组内的 `process()` 已执行完，Step Into 进入 Boot 分组的无参 `selectImports()`。 |
+| 12 | `AutoConfigurationGroup.selectImports()`，`AutoConfigurationImportSelector.java:479` | 本 Demo 的 `autoConfigurationEntries.size() = 1`。接着汇总候选和排除项，在第 491 行排序并生成 `Entry` 列表。 |
+| 13 | `DeferredImportSelectorGroupingHandler.processGroupImports()`，`ConfigurationClassParser.java:855` | 条件 `entry.getImportClassName().endsWith(".PropertyPlaceholderAutoConfiguration")`。`entry.getMetadata()` 仍对应 `DemoApplication`，Spring 开始解析这个自动配置类。 |
+| 14 | `AutoConfigurationPackages.register()`，`AutoConfigurationPackages.java:92` | `packageNames = [com.soarfish.operationlog.bootdemo]`。`registry` 是 `DefaultListableBeanFactory`，这一行登记名为 `org.springframework.boot.autoconfigure.AutoConfigurationPackages` 的基础包定义。 |
+| 15 | `registerBeanDefinitionForImportedConfigurationClass()`，`ConfigurationClassBeanDefinitionReader.java:167` | 条件 `definitionHolder.getBeanName().endsWith(".PropertyPlaceholderAutoConfiguration")`。此时 `definitionHolder` 持有配置类本身的定义，执行这一行把它写入注册表。 |
+| 16 | `loadBeanDefinitionsForBeanMethod()`，`ConfigurationClassBeanDefinitionReader.java:303` | 条件 `"propertySourcesPlaceholderConfigurer".equals(beanName)`。`beanDefToRegister.getFactoryMethodName()` 为 `propertySourcesPlaceholderConfigurer`，这一行登记配置类的 `@Bean` 定义。 |
+| 17 | [startsWithBootAutoConfiguration()](src/test/java/com/soarfish/operationlog/bootdemo/SpringBootAutoConfigurationDemoTest.java#L18)，第 18 行 | `SpringApplication.run()` 已返回，测试断言容器里有一个 `PropertyPlaceholderAutoConfiguration`。 |
+
+测试启动类也声明了 `@EnableLogRecord(tenant = "boot-demo")`。在项目选择器第 23 行停下，可以对照同一次启动中由显式注解导入日志配置的路径。 [项目选择器](src/main/java/com/soarfish/operationlog/logrecord/starter/LogRecordConfigureSelector.java#L23)
+
+## Spring Boot 自动配置与 `@EnableLogRecord` 对照
+
+下图按 Spring Boot **4.2.1** 和 Spring Framework **7.1.1** 标注。`-` 是 Boot Demo 的自动配置分支，`+` 是 `LogRecordDemoTest` 的显式导入分支，灰色上下文是两条链共用的 Spring 调用。 [Boot 调用树与断点](#单步调试-spring-boot-自动配置) · [日志 Demo 调用树与断点](#单步调试-logrecorddemotest)
+
+```diff
+@@ 启动与解析 @Import @@
+- SpringBootAutoConfigurationDemoTest.java:16  SpringApplication.run(DemoApplication.class)
+- └─ SpringApplication.java:310  refreshContext(context)
++ LogRecordDemoTest.java:30  new AnnotationConfigApplicationContext(DemoConfiguration.class)
++ └─ AnnotationConfigApplicationContext.java:81  构造器调用 refresh()
+
+  AbstractApplicationContext.java:593  invokeBeanFactoryPostProcessors()
+  └─ ConfigurationClassPostProcessor.java:441  parser.parse()
+     └─ ConfigurationClassParser.java:566  collectImports() 递归读取 @Import
+-       ├─ SpringBootApplication.java:44  @EnableAutoConfiguration
+-       │  ├─ EnableAutoConfiguration.java:65  @AutoConfigurationPackage
+-       │  │  └─ AutoConfigurationPackage.java:30  导入 AutoConfigurationPackages.Registrar
+-       │  │     └─ ConfigurationClassParser.java:618  保存 Registrar 和 DemoApplication 元数据
+-       │  └─ EnableAutoConfiguration.java:66  @Import(AutoConfigurationImportSelector.class)
+-       └─ ConfigurationClassParser.java:594  将 Boot Selector 放入延后队列
++       ├─ LogRecordDemoTest.java:53  @EnableLogRecord(tenant = "demo")
++       │  └─ EnableLogRecord.java:22  @Import(LogRecordConfigureSelector.class)
++       └─ ConfigurationClassParser.java:594  将日志 Selector 放入延后队列
+           导入方分别是 DemoApplication 和 DemoConfiguration
+
+@@ 延后队列与分组登记 @@
+  ConfigurationClassParser.java:189  本轮普通配置解析收尾
+  └─ DeferredImportSelectorHandler.process()
+     ├─ :820  排序 deferredImports
+     └─ :821  逐个调用 DeferredImportSelectorGroupingHandler.register()
+-       ├─ ConfigurationClassParser.java:839  selector.getImportGroup()
+-       │  └─ AutoConfigurationImportSelector.java:148  返回 AutoConfigurationGroup.class
+-       ├─ ConfigurationClassParser.java:840–842  以组类为 key 获取或创建 Boot 分组
+-       └─ :843  grouping.add(deferredImport)，加入 Selector 和导入方
++       ├─ ConfigurationClassParser.java:839  selector.getImportGroup()
++       │  └─ DeferredImportSelector.java:36–37  默认返回 null
++       ├─ ConfigurationClassParser.java:840–842  以当前 deferredImport 为 key
++       │  └─ :871–873  创建 DefaultDeferredImportSelectorGroup
++       └─ :843  grouping.add(deferredImport)，加入 Selector 和导入方
+
+@@ 收集候选、返回并处理导入项 @@
+  ConfigurationClassParser.java:822  processGroupImports()
+  └─ :851  遍历 groupings，调用 grouping.getImports()
+     ├─ :922  对组内的 Selector 调用 group.process(metadata, selector)
+-    │  └─ AutoConfigurationGroup.process()
+-    │     └─ AutoConfigurationImportSelector.java:470  getAutoConfigurationEntry(metadata)
+-    │        ├─ :136  getCandidateConfigurations()
+-    │        │  └─ :191  ImportCandidates.load(AutoConfiguration.class, classLoader)
+-    │        │     ├─ ImportCandidates.java:73  拼出 .imports 路径
+-    │        │     ├─ :92  classLoader.getResources(location)
+-    │        │     └─ :78  读取候选类名
+-    │        ├─ AutoConfigurationImportSelector.java:137–141  去重、排除、过滤
+-    │        │  本次 Demo 到 :141 时 configurations.size() = 12
+-    │        └─ :471–473  保存 AutoConfigurationEntry 和各类的导入方元数据
++    │  └─ DefaultDeferredImportSelectorGroup.process()
++    │     ├─ ConfigurationClassParser.java:947  调用 selector.selectImports(metadata)
++    │     │  └─ AdviceModeImportSelector.java:67–68  从 DemoConfiguration 读到 PROXY
++    │     │     └─ LogRecordConfigureSelector.java:23  返回两个类名
++    │     │        AutoProxyRegistrar、LogRecordProxyAutoConfiguration
++    │     └─ ConfigurationClassParser.java:948  为每个类名保存 Entry(metadata, className)
+     └─ ConfigurationClassParser.java:925  调用 group.selectImports()
+-       └─ AutoConfigurationImportSelector.java:479  进入 Boot 组的无参方法
+-          ├─ 本次 Demo 的 autoConfigurationEntries.size() = 1
+-          └─ :482–491  汇总候选，统一排除和排序，返回 Import Entry
++       └─ ConfigurationClassParser.java:953–954  默认组返回已经收集好的 imports
+
+  ConfigurationClassParser.java:855  对组返回的每个 Entry 调用 processImports()
+- └─ :623–625  记录导入关系并解析自动配置类
+-    以 PropertyPlaceholderAutoConfiguration 为例
++ ├─ :618  保存 AutoProxyRegistrar 和 DemoConfiguration 元数据
++ └─ :623–625  记录导入关系并解析 LogRecordProxyAutoConfiguration
+
+@@ 执行 Registrar 与登记 BeanDefinition @@
+  ConfigurationClassPostProcessor.java:453  parse() 返回，调用 reader.loadBeanDefinitions()
+  └─ ConfigurationClassBeanDefinitionReader
+-    ├─ :141、:416  执行 DemoApplication 上保存的 AutoConfigurationPackages.Registrar
+-    │  └─ AutoConfigurationPackages.java:121–122  registerBeanDefinitions() → register()
+-    │     └─ :92  登记基础包定义，packageNames = [com.soarfish.operationlog.bootdemo]
+-    └─ 处理 PropertyPlaceholderAutoConfiguration
+-       ├─ :134 → :167  登记配置类本身的 BeanDefinition
+-       └─ :137 → :185 → :303  检查条件并登记 propertySourcesPlaceholderConfigurer
++    ├─ :137  先登记 DemoConfiguration 的 orderService、demoLogStore 等 @Bean
++    ├─ :141、:416  执行项目 Selector 返回的 AutoProxyRegistrar
++    │  └─ AutoProxyRegistrar.java:62  mode = PROXY，调用 AopConfigUtils
++    │     └─ AopConfigUtils.java:66、:129  登记 internalAutoProxyCreator
++    │        Bean 类型为 InfrastructureAdvisorAutoProxyCreator
++    └─ 处理 LogRecordProxyAutoConfiguration
++       ├─ :134 → :167  登记日志配置类本身的 BeanDefinition
++       └─ :137、:185、:303  登记 logRecordAdvisor 和 logRecordInterceptor
++          └─ LogRecordProxyAutoConfiguration.java:82
++             已有 demoLogStore，跳过默认 recordService
+
+  ConfigurationClassPostProcessor.java:484  保存 ImportRegistry
+  ConfigurationClassPostProcessor.java:327  添加 ImportAwareBeanPostProcessor
+
+@@ 创建 Bean 与完成代理 @@
+- AbstractApplicationContext.java:593  仍在处理 BeanFactoryPostProcessor
+- ├─ PostProcessorRegistrationDelegate.java:166  getBean("propertySourcesPlaceholderConfigurer")
+- │  └─ PropertyPlaceholderAutoConfiguration.java:32  创建占位符后处理器
+- └─ PostProcessorRegistrationDelegate.java:178  执行这批有序的 BeanFactoryPostProcessor
++ AbstractApplicationContext.java:595  registerBeanPostProcessors()
++ └─ PostProcessorRegistrationDelegate.java:254、:261  创建并注册自动代理创建器
+
+  AbstractApplicationContext.java:611 → :984  finishBeanFactoryInitialization() → preInstantiateSingletons()
+- └─ DefaultListableBeanFactory.java:1221  创建 PropertyPlaceholderAutoConfiguration 配置对象
+-    SpringBootAutoConfigurationDemoTest.java:18  断言配置类已进入容器
++ └─ DefaultListableBeanFactory.java:1221  getBean("orderService")
++    ├─ ConstructorResolver.java:478 → LogRecordDemoTest.java:58  创建 OrderService 目标对象
++    ├─ AbstractAutowireCapableBeanFactory.java:1820  执行初始化后处理
++    │  └─ AbstractAutoProxyCreator.java:278  wrapIfNecessary()
++    │     ├─ :323 → LogRecordPointcut.java:23  匹配日志 Advisor
++    │     └─ :326  createProxy()
++    │        ├─ DefaultAopProxyFactory.java:60  选择 CGLIB
++    │        ├─ CglibAopProxy.java:206 → AdvisedSupport.java:705  advisor.getAdvice()
++    │        │  └─ AbstractBeanFactoryPointcutAdvisor.java:90  getBean("logRecordInterceptor")
++    │        │     ├─ ConstructorResolver.java:402  先取日志配置 Bean
++    │        │     │  └─ ConfigurationClassPostProcessor.java:602  setImportMetadata()
++    │        │     │     └─ LogRecordProxyAutoConfiguration.java:92  写入 tenant = "demo"
++    │        │     └─ ConstructorResolver.java:634 → LogRecordProxyAutoConfiguration.java:61
++    │        │        调用实例 @Bean 方法，创建 LogRecordInterceptor
++    │        └─ CglibAopProxy.java:213 → ObjenesisCglibAopProxy.java:81  返回代理
++    └─ DefaultSingletonBeanRegistry.java:393  将代理登记为 orderService 单例
+```
+
 ## 许可证与致谢
 
 本项目采用 [Apache License 2.0](LICENSE)。源码和发布的 Starter JAR 均附带许可证与[上游声明](NOTICE)。
